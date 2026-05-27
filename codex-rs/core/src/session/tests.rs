@@ -8143,6 +8143,55 @@ async fn task_finish_emits_turn_item_lifecycle_for_leftover_pending_user_input()
     ));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupted_turn_persists_accepted_pending_user_input() {
+    let (sess, tc, rx) = make_session_and_context_with_rx().await;
+    let input = vec![TurnInput::UserInput(vec![UserInput::Text {
+        text: "hello".to_string(),
+        text_elements: Vec::new(),
+    }])];
+    sess.spawn_task(
+        Arc::clone(&tc),
+        input,
+        NeverEndingTask {
+            kind: TaskKind::Regular,
+            listen_to_cancellation_token: false,
+        },
+    )
+    .await;
+
+    while rx.try_recv().is_ok() {}
+
+    let pending_user_input = vec![UserInput::Text {
+        text: "accepted pending input".to_string(),
+        text_elements: Vec::new(),
+    }];
+    sess.steer_input(
+        pending_user_input,
+        /*additional_context*/ Default::default(),
+        Some(&tc.sub_id),
+        /*responsesapi_client_metadata*/ None,
+    )
+    .await
+    .expect("steer pending input into active turn");
+
+    sess.abort_all_tasks(TurnAbortReason::Interrupted).await;
+
+    let history = sess.clone_history().await;
+    let expected = ResponseItem::Message {
+        id: None,
+        role: "user".to_string(),
+        content: vec![ContentItem::InputText {
+            text: "accepted pending input".to_string(),
+        }],
+        phase: None,
+    };
+    assert!(
+        history.raw_items().iter().any(|item| item == &expected),
+        "accepted pending user input should be persisted before interruption clears the turn"
+    );
+}
+
 #[tokio::test]
 async fn steer_input_requires_active_turn() {
     let (sess, _tc, _rx) = make_session_and_context_with_rx().await;
